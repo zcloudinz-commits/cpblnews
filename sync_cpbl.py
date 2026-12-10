@@ -288,7 +288,7 @@ def main() -> int:
     if not roster:
         print("[WARN] 找不到球員名單，結束同步")
         return 0
-https://github.com/zcloudinz-commits/cpblnews/tree/main
+
     batch: List[Dict[str, Any]] = []
     synced = 0
 
