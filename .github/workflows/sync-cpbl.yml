@@ -1,0 +1,46 @@
+name: Sync CPBL Player Stats to D1
+
+on:
+  schedule:
+    # 每天台灣時間 06:00 (UTC 22:00) 自動同步一次
+    - cron: "0 22 * * *"
+  workflow_dispatch:
+    inputs:
+      year:
+        description: "欲同步的球季年份 (例如 2026、2025、2024)"
+        required: true
+        default: "2026"
+      kind:
+        description: "賽事別 (A=一軍例行賽, B=一軍季後賽, C=一軍總冠軍賽, D=二軍例行賽)"
+        required: true
+        default: "A"
+      acnts:
+        description: "選填：只同步指定球員 acnt（以逗號分隔，留空則同步全聯盟）"
+        required: false
+        default: ""
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and Chromium
+        run: |
+          pip install requests playwright
+          playwright install chromium
+
+      - name: Run CPBL sync script
+        env:
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+          CPBL_YEAR: ${{ github.event.inputs.year || '2026' }}
+          CPBL_KIND: ${{ github.event.inputs.kind || 'A' }}
+          CPBL_ACNTS: ${{ github.event.inputs.acnts || '' }}
+        run: python sync_cpbl.py
