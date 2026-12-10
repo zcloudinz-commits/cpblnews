@@ -44,50 +44,86 @@ KIND_LABELS = {
 }
 
 
+def unwrap_rows(data: Any, depth: int = 0) -> List[Dict[str, Any]]:
+    if isinstance(data, list):
+        return [x for x in data if isinstance(x, dict)]
+    if not isinstance(data, dict) or depth > 4:
+        return []
+    for v in data.values():
+        if isinstance(v, list) and v and isinstance(v[0], dict):
+            return v
+    for v in data.values():
+        if isinstance(v, dict):
+            found = unwrap_rows(v, depth + 1)
+            if found:
+                return found
+    return []
+
+
 def fetch_player_list(year: str, kind: str) -> List[Dict[str, str]]:
-    """從 stats.cpbl.com.tw API 取得當年度打者與投手名單 (acnt, name, team, pos)。"""
+    """優先從 Worker /api/cpbl-roster 取得名單，失敗時改向 stats.cpbl.com.tw API 取得。"""
+    players: Dict[str, Dict[str, str]] = {}
+
+    if WORKER_URL:
+        try:
+            r = requests.get(f"{WORKER_URL}/api/cpbl-roster?year={year}&kind={kind}", timeout=25)
+            if r.ok:
+                j = r.json()
+                for p in j.get("players") or []:
+                    acnt = str(p.get("acnt") or "").strip()
+                    if not acnt:
+                        continue
+                    players[acnt] = {
+                        "acnt": acnt,
+                        "name": str(p.get("name") or "").strip(),
+                        "team": str(p.get("team") or "").strip(),
+                        "no": str(p.get("no") or "").strip(),
+                        "pos": str(p.get("pos") or "野手").strip(),
+                    }
+                if players:
+                    print(f"[INFO] 從 Worker 名單取得 {len(players)} 位球員")
+                    return list(players.values())
+        except Exception as exc:
+            print(f"[WARN] 從 Worker 取得名單失敗，改用官網 API: {exc}")
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "application/json",
         "Origin": "https://stats.cpbl.com.tw",
         "Referer": "https://stats.cpbl.com.tw/",
     }
-    players: Dict[str, Dict[str, str]] = {}
 
-    for search_type, default_pos in [("batter", "野手"), ("pitcher", "投手")]:
-        url = f"https://stats.cpbl.com.tw/api/proxy/v1/leaderboards/pr-table?year={year}&gameKind={kind}&searchType={search_type}"
+    endpoints = [
+        (f"https://stats.cpbl.com.tw/api/proxy/v1/leaderboards/pr-table?year={year}&gameKind={kind}&searchType=batter", "野手"),
+        (f"https://stats.cpbl.com.tw/api/proxy/v1/leaderboards/summary?year={year}&gameKind={kind}&searchType=batter", "野手"),
+        (f"https://stats.cpbl.com.tw/api/proxy/v1/leaderboards/pr-table?year={year}&gameKind={kind}&searchType=pitcher", "投手"),
+        (f"https://stats.cpbl.com.tw/api/proxy/v1/leaderboards/pitch-tracking?year={year}&gameKind={kind}", "投手"),
+    ]
+    for url, default_pos in endpoints:
         try:
             resp = requests.get(url, headers=headers, timeout=20)
             if not resp.ok:
-                print(f"[WARN] {search_type} 名單 API 回傳 HTTP {resp.status_code}")
                 continue
-            data = resp.json()
-            rows = data if isinstance(data, list) else (data.get("data") or data.get("Data") or [])
-            if isinstance(rows, dict):
-                for v in rows.values():
-                    if isinstance(v, list):
-                        rows = v
-                        break
-            if not isinstance(rows, list):
-                continue
+            rows = unwrap_rows(resp.json())
             for r in rows:
-                acnt = str(r.get("Acnt") or r.get("acnt") or "").strip()
+                pl = r.get("Player") if isinstance(r.get("Player"), dict) else r
+                tm = r.get("Team") if isinstance(r.get("Team"), dict) else {}
+                acnt = str(pl.get("Acnt") or pl.get("PlayerAcnt") or r.get("Acnt") or r.get("acnt") or "").strip()
                 if not acnt:
                     continue
-                team_obj = r.get("Team") if isinstance(r.get("Team"), dict) else {}
-                tcode = str(team_obj.get("Code") or r.get("TeamCode") or r.get("Code") or "")[:3].upper()
-                team_name = team_obj.get("Name") or r.get("TeamName") or TEAM_MAP.get(tcode, "")
-                name = str(r.get("Name") or r.get("PlayerName") or r.get("ChName") or "").strip()
+                tcode = str(tm.get("Code") or r.get("TeamCode") or r.get("Code") or "")[:3].upper()
+                team_name = tm.get("Name") or tm.get("TeamName") or r.get("TeamName") or TEAM_MAP.get(tcode, "")
+                name = str(pl.get("Name") or pl.get("PlayerName") or pl.get("ChName") or r.get("Name") or "").strip()
                 if acnt not in players:
                     players[acnt] = {
                         "acnt": acnt,
                         "name": name,
                         "team": team_name,
-                        "no": str(r.get("UniformNo") or ""),
+                        "no": str(pl.get("UniformNo") or r.get("UniformNo") or ""),
                         "pos": default_pos,
                     }
         except Exception as exc:
-            print(f"[WARN] 取得 {search_type} 名單失敗: {exc}")
+            print(f"[WARN] 取得名單失敗 ({url}): {exc}")
 
     return list(players.values())
 
@@ -156,10 +192,8 @@ def pick_year_stats(tables: List[List[Dict[str, str]]], target_year: str) -> Opt
     """從個人歷年成績表中找出目標年度對應的單季成績列。"""
     for tbl in tables:
         for row in tbl:
-            # 常見年度欄位名稱：「年度」、「球季」、「Year」
             yr_val = str(row.get("年度") or row.get("球季") or row.get("Year") or "").strip()
             if target_year in yr_val:
-                # 排除多欄無效或只有總計且沒有年度的列
                 cleaned = {k: v for k, v in row.items() if k not in ("年度", "球季", "球隊", "Team") and v != ""}
                 if len(cleaned) >= 5:
                     return cleaned
@@ -179,7 +213,6 @@ def scrape_player(page: Page, meta: Dict[str, str], year: str, kind: str) -> Opt
     try:
         page.goto(person_url, wait_until="networkidle", timeout=30000)
         page.wait_for_timeout(1200)
-        # 若頁面有「個人成績表」頁籤，確保已載入表格
         tables = extract_tables_from_page(page)
         profile = extract_person_profile(page)
         stats = pick_year_stats(tables, year)
@@ -190,7 +223,6 @@ def scrape_player(page: Page, meta: Dict[str, str], year: str, kind: str) -> Opt
         page.goto(follow_url, wait_until="networkidle", timeout=30000)
         page.wait_for_timeout(1200)
 
-        # 嘗試在 /team/follow 頁面選擇目標年度與賽事別並點擊查詢
         kind_label = KIND_LABELS.get(kind, "一軍例行賽")
         page.evaluate(
             """([targetYear, targetKind, targetKindLabel]) => {
@@ -215,7 +247,6 @@ def scrape_player(page: Page, meta: Dict[str, str], year: str, kind: str) -> Opt
         )
         page.wait_for_timeout(1500)
         follow_tables = extract_tables_from_page(page)
-        # 選取包含「日期」或「場次」的逐場成績表
         for ft in follow_tables:
             if ft and any(k in ft[0] for k in ("日期", "場次", "對戰", "打席", "投球局數")):
                 gamelogs = ft
@@ -225,7 +256,6 @@ def scrape_player(page: Page, meta: Dict[str, str], year: str, kind: str) -> Opt
     except Exception as exc:
         print(f"  [WARN] {acnt} ({meta.get('name','')}) follow 頁抓取失敗: {exc}")
 
-    # 判定守位（投手 vs 野手）
     pos_text = profile.get("pos") or meta.get("pos") or "野手"
     normalized_pos = "投手" if "投" in pos_text else "野手"
 
