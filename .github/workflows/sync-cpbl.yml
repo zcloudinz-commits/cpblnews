@@ -2,7 +2,6 @@ name: Sync CPBL Player Stats to D1
 
 on:
   schedule:
-    # 每天台灣時間 06:00 (UTC 22:00) 自動同步一次
     - cron: "0 22 * * *"
   workflow_dispatch:
     inputs:
@@ -43,4 +42,5 @@ jobs:
           CPBL_YEAR: ${{ github.event.inputs.year || '2026' }}
           CPBL_KIND: ${{ github.event.inputs.kind || 'A' }}
           CPBL_ACNTS: ${{ github.event.inputs.acnts || '' }}
-        run: python sync_cpbl.py
+          MAX_PLAYERS: "2"
+        run: python -u sync_cpbl.py
